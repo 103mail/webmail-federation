@@ -276,6 +276,7 @@ The descriptor is a JSON object (RFC 8259) with the following members:
 | `registrar`            | boolean | no       | `true` if this Domain is a Registrar (§8). Defaults to `false`.                                                                                                             |
 | `chat`                 | boolean | no       | `true` if this Domain implements the chat extension (§14), in which case `versions` includes `"0.3"`. Defaults to `false`.                                                 |
 | `calendar`             | boolean | no       | `true` if this Domain implements the calendar extension (§15), in which case `versions` includes `"0.3"`. Defaults to `false`.                                             |
+| `tasks`                | boolean | no       | `true` if this Domain implements the tasks extension (§16), in which case `versions` includes `"0.3"`. Defaults to `false`.                                               |
 | `max_envelope_bytes`   | integer | no       | Advertised inbound envelope-body size cap in bytes. Default when absent: `10485760` (10 MiB).                                                                               |
 | `max_attachment_bytes` | integer | no       | Advertised per-attachment decoded size cap in bytes. Default when absent: `26214400` (25 MiB).                                                                              |
 
@@ -633,6 +634,7 @@ is true:
 | 401    | Signature, nonce, sender, or date check failed.                                                             | `{"error": "bad_signature" \| "sender_mismatch" \| "replay" \| "stale_request"}` |
 | 403    | Origin domain is not on the Destination's allowlist.                                                        | `{"error": "peer_not_allowed"}`                                                  |
 | 404    | All `recipients` are unknown at the Destination and none were onboarded.                                    | `{"error": "no_recipients"}`                                                     |
+| 410    | A task for a list that is deleted, or from which every recipient was removed (§16.2, §16.6).                | `{"error": "list_deleted"}`                                                      |
 | 413    | Envelope body exceeds `max_envelope_bytes`.                                                                 | `{"error": "too_large"}`                                                         |
 | 415    | `Content-Type` is not `application/json; charset=utf-8`, or `Content-Encoding` was set on the request body. | `{"error": "unsupported_media_type"}`                                            |
 | 425    | `message.sender_email` is not a member of a thread the Destination holds (§5.6).                           | `{"error": "not_a_member"}`                                                      |
@@ -650,8 +652,8 @@ delivered to, the Destination answers `404 no_recipients` instead. An Origin
 that does not understand the field ignores it (§10), and so does not bounce
 the refused recipients.
 
-`400`, `401`, `403`, `404`, `413`, and `415` are **permanent**; the Origin
-**MUST NOT** retry the same envelope. `408`, `425`, `429`, and `5xx` are
+`400`, `401`, `403`, `404`, `410`, `413`, and `415` are **permanent**; the Origin
+**MUST NOT** retry the same envelope. A `410` is not bounced (§16.2). `408`, `425`, `429`, and `5xx` are
 **transient** and **SHOULD** be retried per §6.4.
 
 Every error response **SHOULD** carry a `Retry-After` HTTP header on `429`;
@@ -1253,7 +1255,8 @@ Destination requires, so it cannot be an optional addition to `0.2`. A `0.3`
 envelope without `kind`, or with `"mail"`, is a mail envelope, unchanged from
 `0.2`. Every other kind belongs to an extension, advertised by a descriptor
 field of its own: `chat` and `chat_read` to chat (§14), `meeting` and
-`meeting_rsvp` to calendar (§15). An Origin **MUST NOT** send a kind to a
+`meeting_rsvp` to calendar (§15), `task_list`, `task_list_leave` and `task`
+to tasks (§16). An Origin **MUST NOT** send a kind to a
 Destination that does not advertise its extension, and a Destination **MUST**
 reject an envelope of a kind it does not implement with
 `400 unsupported_kind`, so that it is never read as mail. A Domain that
@@ -1998,6 +2001,275 @@ Destination **SHOULD** rate-limit meeting envelopes separately from mail and
 chat (§9.10), and an Origin **SHOULD** drop superseded revisions from its queue
 as §15.3 allows.
 
+## 16. Tasks extension
+
+This section defines how a list of tasks is shared across Domains. It is
+optional: a Domain that does not advertise it (§16.1) is unaffected, and its
+users cannot be given a list from another Domain. Like chat (§14) and calendar
+(§15), it reuses discovery and trust (§4), the request, its signature, the
+responses and the retry policy (§6) and idempotency (§5.4). Tasks have no
+attachments in this version.
+
+A **list** is a named set of tasks that one or more people keep together, such
+as a shopping list. Its **owner** is the address that created it, and the
+owner's Domain is the only Domain that says what the list is: its name and who
+its **members** are, the owner included. Every member can add, change,
+complete and delete the list's tasks. Everything below that says "member" means
+an address in the list's `members`.
+
+Lists change the way meetings do (§15.3): the owner's Domain sends the whole
+list, with a revision number that only goes up. Tasks change the way answers
+do (§15.5): the Domain of the member who changed a task sends the whole task
+to every other member's Domain. No Domain is the authority for a task, so two
+members can change one at the same moment, each on their own Domain, and every
+Domain settles on the same result by the rule of §16.4.
+
+### 16.1 Advertisement
+
+A Domain that implements this section advertises `"tasks": true` in its peer
+descriptor (§4.2) and lists `"0.3"` in its `versions` (§10). A Domain that
+advertises `tasks` **MUST** implement all of §16.
+
+An Origin **MUST NOT** send a list or a task to a Destination whose current
+descriptor does not advertise both. When an owner adds an address on such a
+Domain, or an External address, the Origin **MUST** tell the owner at once,
+with a local message in their inbox from `mailer-daemon@{origin_domain}`
+naming the list and the addresses that cannot be reached, and **MUST NOT**
+list those addresses in `members`. Like a bounce (§6.5), that message is local
+and never leaves the Origin.
+
+### 16.2 List envelope
+
+A list envelope is an envelope of protocol version `0.3` whose `kind` is
+`"task_list"`, sent only by the owner's Domain.
+
+```json
+{
+  "version": "0.3",
+  "kind": "task_list",
+  "envelope_id": "018f4d2b-9f21-7890-abcd-ef01234567e0",
+  "origin_domain": "103mail.com",
+  "origin_sent_at": "2026-12-17T10:15:00.000Z",
+  "task_list": {
+    "federation_id": "018f4d2b-9f21-7890-abcd-ef01234567e1",
+    "revision": 2,
+    "changed_at": "2026-12-17T10:14:58.000Z",
+    "status": "active",
+    "owner": { "email": "alice@103mail.com", "name": "Alice" },
+    "name": "Groceries",
+    "members": ["alice@103mail.com", "bob@example.com"]
+  },
+  "recipients": ["bob@example.com"]
+}
+```
+
+| Field                         | Type    | Required | Constraint                                                                                                                       |
+| ----------------------------- | ------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                     | string  | yes      | `"0.3"`.                                                                                                                         |
+| `kind`                        | string  | yes      | `"task_list"`, `"task_list_leave"` (§16.5) or `"task"` (§16.3).                                                                  |
+| `thread`, `chat`, `message`, `meeting`, `attachments` | any | no | **MUST** be absent. Otherwise `400 schema_violation`.                                                                 |
+| `task_list.federation_id`     | string  | yes      | UUIDv7, chosen by the owner's Domain when the list is created. It never changes.                                                 |
+| `task_list.revision`          | integer | yes      | 1 or more, numbered as `meeting.revision` (§15.3).                                                                               |
+| `task_list.changed_at`        | string  | yes      | When the owner's Domain made this revision, with the rules of `message.sent_at` (§5.3).                                          |
+| `task_list.status`            | string  | yes      | `"active"` or `"deleted"`.                                                                                                       |
+| `task_list.owner.email`       | string  | yes      | An addr-spec on the Origin's own DNS domain. Otherwise `400 schema_violation`.                                                   |
+| `task_list.owner.name`        | string  | no       | Max 255 bytes.                                                                                                                   |
+| `task_list.name`              | string  | yes      | 1–255 bytes.                                                                                                                     |
+| `task_list.members`           | array   | yes      | 1–1000 addr-specs: everyone the list is shared with, the owner included.                                                        |
+| `task_list.removed`           | array   | no       | 0–1000 addr-specs removed by this revision (§16.5). None of them may appear in `members`.                                        |
+| `recipients`                  | array   | yes      | As in §5.3. Each **MUST** be in `members` or in `removed`. Otherwise `400 schema_violation`.                                     |
+
+List revisions are stacked, created, deduplicated and kept to their owner
+exactly as meeting revisions are (§15.3), with `task_list` in the role of
+`meeting`, `owner` in the role of `organizer`, `members` in the role of
+`attendees`, and the error code `400 owner_mismatch` in the role of
+`organizer_mismatch`. A list is shown as its highest revision. A Destination
+that receives a list it does not hold creates it for those of its
+`recipients` that are in `members`.
+
+**Deleting.** A deleted list is a revision with `status` set to `"deleted"`,
+sent to every member's Domain. A Destination removes the list and its tasks
+from its users' view and **MUST** refuse every later task for it with
+`410 list_deleted`, which the Origin treats as a permanent failure that is not
+bounced. A deleted list is never active again.
+
+### 16.3 Task envelope
+
+A task envelope is an envelope of version `0.3` whose `kind` is `"task"`. It
+carries one task as the member who changed it left it.
+
+```json
+{
+  "version": "0.3",
+  "kind": "task",
+  "envelope_id": "018f4d2b-9f21-7890-abcd-ef01234567f0",
+  "origin_domain": "example.com",
+  "origin_sent_at": "2026-12-17T10:20:00.000Z",
+  "task_list": {
+    "federation_id": "018f4d2b-9f21-7890-abcd-ef01234567e1",
+    "owner": { "email": "alice@103mail.com" },
+    "revision": 2
+  },
+  "task": {
+    "federation_id": "018f4d2b-9f21-7890-abcd-ef01234567f1",
+    "revision_id": "018f4d2b-9f21-7890-abcd-ef01234567f2",
+    "changed_at": "2026-12-17T10:19:58.000Z",
+    "changed_by": "bob@example.com",
+    "created_at": "2026-12-16T18:02:11.000Z",
+    "created_by": "alice@103mail.com",
+    "status": "active",
+    "title": "Milk",
+    "note": "",
+    "important": false,
+    "done": true,
+    "done_at": "2026-12-17T10:19:58.000Z",
+    "due": "2026-12-18",
+    "repeat": { "every": 1, "unit": "week", "weekdays": ["fr"] },
+    "steps": [
+      { "id": "018f4d2b-9f21-7890-abcd-ef01234567f3", "title": "Oat milk", "done": false }
+    ],
+    "position": 3.5
+  },
+  "recipients": ["alice@103mail.com"]
+}
+```
+
+| Field                    | Type    | Required | Constraint                                                                                                                                          |
+| ------------------------ | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `task_list.federation_id`| string  | yes      | The list the task is in. A task never moves to another list: moving is deleting it here and creating a new task there.                              |
+| `task_list.owner.email`  | string  | yes      | Its owner. Other members of `task_list` but `revision` are ignored: a task never changes the list.                                                   |
+| `task_list.revision`     | integer | yes      | The revision of the list the Origin held when the task was changed.                                                                                 |
+| `task.federation_id`     | string  | yes      | UUIDv7, chosen by the Domain of the member who created the task. It never changes.                                                                  |
+| `task.revision_id`       | string  | yes      | UUIDv7, chosen by the Origin for this change, and new for every change. It identifies the revision, and breaks ties between changes (§16.4).        |
+| `task.changed_at`        | string  | yes      | When the member made the change, with the rules of `message.sent_at` (§5.3). Not changed by retries.                                                |
+| `task.changed_by`        | string  | yes      | The member who made the change. An addr-spec on the Origin's own DNS domain, except in history (§16.6). Otherwise `400 schema_violation`.            |
+| `task.created_at`, `task.created_by` | string | yes | When and by whom the task was created. The same in every revision.                                                                        |
+| `task.status`            | string  | yes      | `"active"` or `"deleted"`.                                                                                                                          |
+| `task.title`             | string  | yes      | 1–255 bytes.                                                                                                                                        |
+| `task.note`              | string  | yes      | Plain text. May be empty. Max 65536 bytes.                                                                                                          |
+| `task.important`         | boolean | yes      |                                                                                                                                                     |
+| `task.done`              | boolean | yes      |                                                                                                                                                     |
+| `task.done_at`           | string  | no       | When it was completed, with the rules of `message.sent_at`. Only with `done`.                                                                        |
+| `task.due`               | string  | no       | A date, `YYYY-MM-DD`, without time or time zone. Absent or null for none.                                                                           |
+| `task.repeat`            | object  | no       | Only with `due`. `every`, an integer 1–999; `unit`, one of `"day"`, `"week"`, `"month"`, `"year"`; `weekdays`, only for `"week"`, 1–7 distinct weekday codes as in §15.6. Otherwise `400 unsupported_repeat`. |
+| `task.steps`             | array   | yes      | 0–100 objects, each with `id` (UUIDv7, unique in the task), `title` (1–255 bytes) and `done` (boolean), in their order.                             |
+| `task.position`          | number  | yes      | Where the task is in the list when it is sorted by hand. Lower comes first. Equal positions are ordered by `task.federation_id`.                   |
+| `history`                | boolean | no       | `true` for the current state sent to a member who has just joined (§16.6). Defaults to `false`.                                                     |
+| `recipients`             | array   | yes      | The members on the Destination, all on its DNS domain (§5.3).                                                                                       |
+
+A task travels whole: every field above is the task as it is after the change,
+not the difference.
+
+**Repeating.** When a member completes a repeating task, their Domain or their
+client makes the next one: a new task with a new `federation_id`, the next due
+date by `repeat`, and the steps not done. The completed task loses its
+`repeat`. Each is sent as its own task envelope. Other Domains do nothing to a
+repeating task when they receive it completed.
+
+### 16.4 Concurrent changes
+
+Each Domain stores every task revision it receives and changes none it holds.
+A task is shown as its **winning** revision: the one with the latest
+`changed_at`, and among those with the same `changed_at`, the one with the
+highest `revision_id`, compared as lowercase strings. Every Domain that holds
+the same revisions shows the same task, whatever order they arrived in. A
+revision the Destination already holds, by `revision_id`, is accepted with
+`202` and changes nothing.
+
+A task with any revision whose `status` is `"deleted"` is deleted, whichever
+revision wins, so that a change made while another member deleted the task
+does not bring it back. A deleted task is never active again.
+
+A Destination **SHOULD** limit how far ahead of its own clock it lets
+`changed_at` count: a revision whose `changed_at` is more than 5 minutes ahead
+of the time the Destination receives it **MAY** be stored with that receive
+time in its place. Conflicts are resolved per task, not per field: a change to
+the note made at the same moment as a change to the title by someone else
+loses one of the two. Clients **SHOULD** send a change as soon as it is made,
+which keeps such races short.
+
+### 16.5 Members
+
+Only the owner adds people to a list or removes them, by sending a new list
+revision, as an organizer invites and removes attendees (§15.4), with these
+differences:
+
+- **Joining.** A newly added member's Domain receives the current list
+  revision, and then the tasks as §16.6 describes.
+- **Removing.** As removing an attendee (§15.4). The removed member's Domain
+  removes the list and its tasks from their view, and refuses later tasks for
+  them as for a deleted list.
+- **Refusal.** A member that its Domain refuses as `unknown_recipient` (§6.3)
+  does not exist. The Origin bounces it to the owner (§6.5), with the subject
+  `"Sharing failed: {name}"`, and **MUST** send a new revision that leaves it
+  out of `members`.
+- **Leaving.** A member who is not the owner can leave. Their Domain removes
+  the list from their view at once and sends the owner's Domain a
+  `task_list_leave` envelope: `task_list` with `federation_id` and
+  `owner.email` only, and `leave` with `member_email`, an addr-spec on the
+  Origin's own DNS domain, and `left_at`. `recipients` is the owner. The
+  owner's Domain **MUST** then send a revision that removes the member, as if
+  the owner had. It refuses a leave for a list it does not hold, or from an
+  address that is not a member, with `202` and does nothing. The owner cannot
+  leave: deleting the list (§16.2) is how an owner stops sharing it.
+
+### 16.6 Sending and receiving tasks
+
+**Sending.** When a member changes a task, their Domain **MUST** send the task
+to every other Domain that has a member, listing all of that Domain's members
+in `recipients`. An Origin **MAY** drop a queued task once a later revision of
+the same task is queued for the same Destination and the same `recipients`,
+since the later one says everything the earlier one did. Otherwise a task is
+retried as §6.4 says; the backfill of §6.4 sends the latest revision.
+
+**Receiving.** A Destination that does not hold the list refuses the task with
+`425 not_a_member`, since the revision that adds its users may still be on its
+way. So does a Destination whose copy does not list `task.changed_by` in
+`members`, when `task_list.revision` is higher than the revision it holds.
+When it is not, the member was removed, and the task is accepted with `202`
+and changes nothing. A task for a deleted list, or for a list from which all of
+the `recipients` were removed, is refused with `410 list_deleted`.
+
+**History.** Someone added to a list sees its tasks. When the owner's Domain
+sends a revision that adds members, it **MUST** then send those members'
+Domains the winning revision of every task of the list that is not deleted,
+completed ones included, with `history` set to `true`, addressed to the added
+members only. Because a member's Domain may no longer hold a task's last
+author, history is sent by the owner's Domain alone, and it is the only case
+in which `task.changed_by` may be on another Domain than the Origin's. A
+Destination accepts such a revision only from the owner's Domain, as it does
+any other, and **MUST NOT** notify anyone of it.
+
+### 16.7 State that stays local
+
+The following are a user's own and **MUST NOT** be carried between Domains:
+
+- Whether a task is in their My Day, and its reminder.
+- Which group a list is in, the order of their lists, a list's colour or
+  theme, how it is sorted and whether completed tasks are shown.
+- Which lists they hold that are not shared: a list whose only member is its
+  owner is never sent anywhere.
+
+`important`, `due`, `repeat` and `position` are the task's, not the user's:
+every member sees the same.
+
+### 16.8 Security and privacy
+
+Task and list envelopes are authenticated, deduplicated and limited exactly as
+mail envelopes are (§6.2, §5.4, §9). The no-SMTP property of §2.1 holds: a
+list's name and tasks **MUST NOT** be delivered to a host that is not a
+Webmail Domain, and whatever a Domain emits to tell a user they were given a
+list carries none of them.
+
+Only the owner's Domain can rename a list, add or remove members, or delete
+it. Any member's Domain can change any task of the list, which is what sharing
+a list means: a member can delete every task. Each revision names who made it
+(`changed_by`), and every Domain keeps every revision, so what was changed, by
+whom and when can always be shown.
+
+A list discloses its members to every member's Domain. A Destination
+**SHOULD** rate-limit task envelopes separately from mail and chat (§9.10).
+
 ## Appendix A. Example exchange
 
 ### A.1 Origin-side send
@@ -2135,6 +2407,17 @@ the signing input changes.
 ## Appendix C. Change log
 
 - **Unreleased:**
+  - §16 new: the tasks extension, on protocol version `0.3`. A list is owned
+    by the address that created it, and only the owner's Domain sends the
+    list, as an envelope of kind `task_list` with a revision that only goes
+    up, naming its members; a member leaves with `task_list_leave`. Any
+    member's Domain sends a changed task whole, as an envelope of kind
+    `task`, to every other member's Domain. Revisions stack; the one with the
+    latest `changed_at`, then the highest `revision_id`, wins, and a deleted
+    task stays deleted. My Day, reminders, groups and list order stay local.
+    A new member gets the current tasks from the owner's Domain. A task for a
+    deleted list is refused with `410 list_deleted`.
+  - §4.2, §10: the descriptor's optional `tasks` field and its kinds.
   - §15 new: the calendar extension, on protocol version `0.3`. A meeting is
     sent whole, as an envelope of kind `meeting` with a `revision` that only
     goes up and the time of the change in `changed_at`, by the organizer's
