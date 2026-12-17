@@ -62,6 +62,7 @@ recipients through it.
 | M5 103mail.com as Registrar     | Non-federated recipients get shadow mailboxes and can claim them | RFC §8 complete; advertises `registrar: true`                                                                        |
 | M6 Multi-registrar              | Two registrars converge on one mailbox                           | Design step 16 staging scenarios (a), (b), (c) pass                                                                  |
 | M7 Beyond mail                  | Chat and calendar federate between Domains                       | RFC §14 and §15 implemented; M7 chat and calendar stories green                                                      |
+| M8 Tasks                        | Lists and tasks are shared between Domains                       | RFC §16 implemented; M8 task stories green                                                                           |
 
 ## 3. Work breakdown
 
@@ -285,6 +286,17 @@ M0 ──> M1 ──> M3 ──> M5 ──> M6
                M4 ────┘
 M7 is independent of M2-M6 and can run alongside them.
 ```
+
+### M8: Tasks (L)
+
+Lists and tasks as Microsoft To Do has them, shared across Domains as the
+tasks extension of RFC §16 (ADR 25 in webmail-server). Built (2026-12-17) in
+webmail-server: the `task` API group (`docs/openapi/v1/task.yaml`), the
+`task_list`, `task_list_leave` and `task` envelopes through the mail outbox,
+history for added members, leaving, refusals and the mailer-daemon notices,
+and `tasks: true` in the descriptor. Migration 003 adds the tables. The M8
+stories (`webmail-e2e/features/m8-tasks/`) are written and not run yet; the
+web client and todo4win sync against the same API.
 
 M1 and M2 can run in parallel. M4 can start once M2 is done, since it changes
 signup on the production backend.
