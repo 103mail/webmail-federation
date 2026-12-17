@@ -2128,6 +2128,8 @@ carries one task as the member who changed it left it.
     "steps": [
       { "id": "018f4d2b-9f21-7890-abcd-ef01234567f3", "title": "Oat milk", "done": false }
     ],
+    "categories": ["Red category", "Errands"],
+    "assignee": "alice@103mail.com",
     "position": 3.5
   },
   "recipients": ["alice@103mail.com"]
@@ -2153,6 +2155,8 @@ carries one task as the member who changed it left it.
 | `task.due`               | string  | no       | A date, `YYYY-MM-DD`, without time or time zone. Absent or null for none.                                                                           |
 | `task.repeat`            | object  | no       | Only with `due`. `every`, an integer 1–999; `unit`, one of `"day"`, `"week"`, `"month"`, `"year"`; `weekdays`, only for `"week"`, 1–7 distinct weekday codes as in §15.6. Otherwise `400 unsupported_repeat`. |
 | `task.steps`             | array   | yes      | 0–100 objects, each with `id` (UUIDv7, unique in the task), `title` (1–255 bytes) and `done` (boolean), in their order.                             |
+| `task.categories`        | array   | no       | 0–25 category names, each 1–255 bytes without white space before or after it, none twice when case is ignored, in the order the member put them. Absent is none. Otherwise `400 schema_violation`. |
+| `task.assignee`          | string  | no       | The member the task is assigned to, an addr-spec. Absent or null is nobody. Otherwise `400 schema_violation`. A Domain shows an assignee who is not, or no longer, in the list's `members` as nobody. |
 | `task.position`          | number  | yes      | Where the task is in the list when it is sorted by hand. Lower comes first. Equal positions are ordered by `task.federation_id`.                   |
 | `history`                | boolean | no       | `true` for the current state sent to a member who has just joined (§16.6). Defaults to `false`.                                                     |
 | `recipients`             | array   | yes      | The members on the Destination, all on its DNS domain (§5.3).                                                                                       |
@@ -2250,8 +2254,9 @@ The following are a user's own and **MUST NOT** be carried between Domains:
 - Which lists they hold that are not shared: a list whose only member is its
   owner is never sent anywhere.
 
-`important`, `due`, `repeat` and `position` are the task's, not the user's:
-every member sees the same.
+`important`, `due`, `repeat`, `categories`, `assignee` and `position` are the
+task's, not the user's: every member sees the same. How a client colours a
+category is its own; a category is only its name.
 
 ### 16.8 Security and privacy
 
